@@ -1,10 +1,13 @@
 from pathlib import Path
+import shutil
 import duckdb
 import numpy as np
 import pandas as pd
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DB_PATH = BASE_DIR / "data" / "db" / "outlet_assets.duckdb"
+DB_DIR = BASE_DIR / "data" / "db"
+DB_PATH = DB_DIR / "outlet_assets.duckdb"
+TEMP_DB_PATH = DB_DIR / "outlet_assets_tmp.duckdb"
 EXCEL_PATH = BASE_DIR / "data" / "raw" / "FA 29 06 26 (00A).XLSX"
 
 
@@ -18,18 +21,26 @@ def parse_currency(series: pd.Series) -> pd.Series:
     )
 
 
-def load_excel_to_duckdb(file_path: str | Path = EXCEL_PATH, db_path: str | Path = DB_PATH):
+def read_source_file(file_path: Path) -> pd.DataFrame:
+    suffix = file_path.suffix.lower()
+    if suffix == ".csv":
+        return pd.read_csv(file_path, low_memory=False)
+    try:
+        return pd.read_excel(file_path, sheet_name="Sheet1", engine="calamine")
+    except Exception:
+        return pd.read_excel(file_path, sheet_name="Sheet1", engine="openpyxl")
+
+
+def load_excel_to_duckdb(file_path: str | Path = EXCEL_PATH, db_path: str | Path = DB_PATH) -> int:
     file_path = Path(file_path)
     db_path = Path(db_path)
     if not file_path.exists():
-        raise FileNotFoundError(f"Workbook not found: {file_path}")
+        raise FileNotFoundError(f"Source file not found: {file_path}")
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
-    try:
-        df = pd.read_excel(file_path, sheet_name="Sheet1", engine="calamine")
-    except Exception:
-        df = pd.read_excel(file_path, sheet_name="Sheet1", engine="openpyxl")
+    df = read_source_file(file_path)
 
+    # Normalize key identifiers
     df["customer_code"] = (
         pd.to_numeric(df["Customer No."], errors="coerce")
         .dropna()
@@ -46,12 +57,14 @@ def load_excel_to_duckdb(file_path: str | Path = EXCEL_PATH, db_path: str | Path
     )
     df["is_410_outlet"] = df["customer_code"].fillna("").str.startswith("410")
 
+    # Parse dates & financials
     df["cap_date"] = pd.to_datetime(df["Capitalized On"], errors="coerce")
     df["deactivation_date"] = pd.to_datetime(df["Date of Deactivation"], errors="coerce")
     for col in ["Gross Block", "Depreciation Reserve", "Net Book Value", "Original Value"]:
         if col in df.columns:
             df[col] = parse_currency(df[col])
 
+    # Compute age & zero-valuation date
     today = pd.Timestamp.today().normalize()
     df["useful_life_yrs"] = pd.to_numeric(df["Useful Life (YRS)"], errors="coerce").fillna(0)
     df["age_years"] = ((today - df["cap_date"]).dt.days / 365.25).round(1)
@@ -84,13 +97,21 @@ def load_excel_to_duckdb(file_path: str | Path = EXCEL_PATH, db_path: str | Path
 
     df["asset_status"] = df.apply(classify_status, axis=1)
 
-    con = duckdb.connect(str(db_path))
+    # Write to a temporary DuckDB file first (atomic swap prevents corruption)
+    if TEMP_DB_PATH.exists():
+        TEMP_DB_PATH.unlink()
+
+    con = duckdb.connect(str(TEMP_DB_PATH))
     con.execute("DROP TABLE IF EXISTS assets")
     con.execute("CREATE TABLE assets AS SELECT * FROM df")
     con.execute("CREATE INDEX IF NOT EXISTS idx_customer ON assets(customer_code)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_mrn ON assets(mrn_no)")
     con.close()
-    print(f"Ingested {len(df):,} rows into {db_path}")
+
+    # Replace target DB atomically
+    shutil.move(str(TEMP_DB_PATH), str(db_path))
+    print(f"Successfully ingested {len(df):,} rows into {db_path}")
+    return len(df)
 
 
 if __name__ == "__main__":

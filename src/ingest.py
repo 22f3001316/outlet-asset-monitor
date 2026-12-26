@@ -25,10 +25,19 @@ def read_source_file(file_path: Path) -> pd.DataFrame:
     suffix = file_path.suffix.lower()
     if suffix == ".csv":
         return pd.read_csv(file_path, low_memory=False)
-    try:
-        return pd.read_excel(file_path, sheet_name="Sheet1", engine="calamine")
-    except Exception:
-        return pd.read_excel(file_path, sheet_name="Sheet1", engine="openpyxl")
+
+    engines = ["calamine", "openpyxl"] if suffix != ".xls" else ["calamine", "xlrd", "openpyxl"]
+    last_err = None
+    for engine in engines:
+        try:
+            return pd.read_excel(file_path, engine=engine)
+        except Exception as exc:
+            last_err = exc
+
+    raise RuntimeError(
+        f"Unable to read Excel file '{file_path.name}' with engines {engines}. "
+        f"Last error: {last_err}"
+    )
 
 
 def load_excel_to_duckdb(file_path: str | Path = EXCEL_PATH, db_path: str | Path = DB_PATH) -> int:

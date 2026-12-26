@@ -2,8 +2,12 @@ import duckdb
 import pandas as pd
 import numpy as np
 
-DB_PATH = "outlet_assets.duckdb"
-EXCEL_PATH = "FA 29 06 26 (00A).XLSX"
+from pathlib import Path
+
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+DB_PATH = BASE_DIR / "data" / "db" / "outlet_assets.duckdb"
+EXCEL_PATH = BASE_DIR / "data" / "raw" / "FA 29 06 26 (00A).XLSX"
 
 def parse_currency(series: pd.Series) -> pd.Series:
     return (

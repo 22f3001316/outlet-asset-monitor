@@ -1,0 +1,1 @@
+# outlet-asset-monitor
